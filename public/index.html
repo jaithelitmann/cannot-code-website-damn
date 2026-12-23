@@ -1,0 +1,58 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>RP Bank</title>
+<style>
+:root{color-scheme:light dark;--bg:#eef4f0;--ink:#142a22;--box:#fff;--green:#1d6b4f;--line:#b9cfc4}
+@media(prefers-color-scheme:dark){:root{--bg:#10201a;--ink:#e6f0ea;--box:#182d25;--green:#5cc49b;--line:#315246}}
+body{background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif;max-width:720px;margin:auto;padding:16px}
+h1{font-family:Georgia,serif;border-bottom:4px double var(--green)}
+section,details{background:var(--box);border:1px solid var(--line);padding:12px;margin:12px 0}
+input,select,button{font:inherit;padding:8px;margin:4px 4px 4px 0;max-width:100%}
+button{background:var(--green);color:var(--bg);border:0;cursor:pointer}
+li{display:flex;justify-content:space-between;border-bottom:1px solid var(--line)}ul{padding:0}
+</style>
+<h1>RP Bank staff desk</h1><p id="msg" role="alert"></p><main id="app"></main>
+<script>
+let token, role, data;
+const $ = id => document.getElementById(id);
+const val = id => $(id).value;
+const esc = t => String(t).replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
+const input = (id, label, type='text', value='') => `<input id="${id}" type="${type}" placeholder="${label}" aria-label="${label}" value="${value}">`;
+const btn = (label, code) => `<button onclick="${code}">${label}</button>`;
+async function api(path, method='GET', body) {
+  const r = await fetch('/api'+path, {method, headers:{'Content-Type':'application/json', Authorization:'Bearer '+token}, body: body && JSON.stringify(body)});
+  const d = await r.json().catch(()=>({error:'Too many tries or server offline'}));
+  $('msg').textContent = d.error || '';
+  if (!r.ok) throw new Error(d.error);
+  return d;
+}
+async function login() {
+  ({token, role} = await api('/login','POST',{username:val('u'), password:val('p')}));
+  load();
+}
+async function send(path, method, body) { await api(path, method, body); load(); }
+function sure(b, path) { if (b.dataset.ok) return send(path,'DELETE'); b.dataset.ok = 1; b.textContent = 'Click again to confirm'; }
+async function load() {
+  data = await api('/data');
+  const boss = role === 'manager', {customers, settings:s, staff} = data;
+  const waiting = customers.filter(c => c.cardApp?.limit);
+  $('app').innerHTML = (boss ? `<section><h2>Card applications</h2>${waiting.map(c=>`<p>${esc(c.name)} wants a ${c.cardApp.limit} limit (from ${c.cardApp.by}) ${btn('Approve',`send('/applications/${c._id}','POST',{approve:true})`)}${btn('Decline',`send('/applications/${c._id}','POST',{approve:false})`)}</p>`).join('') || '<p>None waiting.</p>'}</section>
+  <details><summary>Tellers</summary>${input('nu','Username')}${input('np','Password','password')}${btn('Add teller',"send('/staff','POST',{username:val('nu'),password:val('np')})")}${staff.map(t=>`<p>${t} ${btn('Remove',`sure(this,'/staff/${t}')`)}</p>`).join('')}</details>
+  <details><summary>Interest and loan amounts (% a day)</summary>${[['savingsRate','Savings'],['loanRate','Loan'],['cardRate','Card']].map(([k,l])=>`<label>${l} ${input(k,l,'number',s[k])}</label><br>`).join('')}<label>Loan amounts ${input('loanOptions','Amounts','text',s.loanOptions.join(', '))}</label><br>${btn('Save settings','saveSettings()')}</details>` : '')
+  + `<section><h2>Customers</h2>${input('cn','New customer name')}${btn('Open account',"send('/customers','POST',{name:val('cn')})")}<br>
+  <select id="pick" aria-label="Customer" onchange="show()"><option value="">Choose a customer</option>${customers.map(c=>`<option value="${c._id}">${c.number} ${esc(c.name)}</option>`).join('')}</select></section><div id="record"></div>${btn('Log out','location.reload()')}`;
+  $('pick').value = window.picked || ''; show();
+}
+function show() {
+  window.picked = val('pick');
+  const c = data.customers.find(x => x._id === window.picked), s = data.settings;
+  if (!c) return $('record').innerHTML = '';
+  const go = k => `send('/customers/${c._id}/${k}','POST',{amount:val('amt')})`;
+  $('record').innerHTML = `<section><h2>${esc(c.name)} (${c.number})</h2><p>Balance <b>${c.balance}</b><br>Loan owed <b>${c.loan}</b><br>Card owed <b>${c.card}</b> of ${c.cardLimit} limit${c.cardApp?.limit ? '<br>Card application waiting' : ''}</p>
+  ${input('amt','Amount or card limit','number')}<br>${[['Deposit','deposit'],['Withdraw','withdraw'],['Loan payment','repay'],['Card purchase','charge'],['Card payment','paycard'],['Apply for card','apply']].map(([l,k])=>btn(l,go(k))).join('')}
+  <p>Issue a loan:<br>${s.loanOptions.map(n=>btn(n,`send('/customers/${c._id}/loan','POST',{amount:${n}})`)).join('')}</p></section>
+  ${role === 'manager' ? `<details><summary>Edit record</summary>${[['balance','Balance'],['loan','Loan owed'],['card','Card owed'],['cardLimit','Card limit']].map(([f,l])=>`<label>${l} ${input('e'+f,'New value','number')}</label><br>`).join('')}${btn('Save changes',`edit('${c._id}')`)}${btn('Delete customer',`sure(this,'/customers/${c._id}')`)}</details>` : ''}
+  <section><h2>History</h2><ul>${c.history.slice(-30).reverse().map(x=>`<li><span>${new Date(x.at).toLocaleDateString()} ${x.what}</span><b>${x.amount}</b></li>`).join('')}</ul></section>`;
+}
+const edit = id => send('/customers/'+id,'PATCH',Object.fromEntries(['balance','loan','card','cardLimit'].map(f=>[f,val('e'+f)])));
+const saveSettings = () => send('/settings','PUT',Object.fromEntries(['savingsRate','loanRate','cardRate','loanOptions'].map(k=>[k,val(k)])));
+$('app').innerHTML = `<section><h2>Staff log in</h2>${input('u','Username')}${input('p','Password','password')}${btn('Log in','login()')}</section>`;
+</script></html>
